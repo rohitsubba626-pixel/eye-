@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A little surprise</title>
+<style>
+  :root { --night:#050514; --ink:#f0dccd; --blush:#ff9db0; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html, body { height:100%; background:var(--night); color:var(--ink);
+    font-family:Menlo, Consolas, "DejaVu Sans Mono", monospace; }
+  body { display:flex; align-items:center; justify-content:center; overflow:hidden; }
+  #popup { text-align:center; padding:28px 24px; width:min(92vw, 380px);
+    border:2px dashed var(--ink); border-radius:24px; animation:pop .5s cubic-bezier(.2,1.6,.4,1); }
+  @keyframes pop { from { transform:scale(.3); opacity:0; } }
+  @media (prefers-reduced-motion:reduce) { #popup { animation:none; } }
+  #cat { display:inline-block; text-align:left; font-size:28px; line-height:1.2; color:var(--blush); }
+  h1 { font-size:20px; margin:20px 0; }
+  button { font:inherit; font-size:18px; padding:10px 30px; margin:6px; cursor:pointer;
+    border-radius:99px; border:2px solid var(--ink); background:none; color:var(--ink); }
+  #yes { background:var(--blush); border-color:var(--blush); color:var(--night); }
+  button:focus-visible { outline:3px solid #fff; outline-offset:3px; }
+  canvas { display:none; max-width:100vw; max-height:100vh; }
+  video { position:fixed; width:1px; height:1px; opacity:0; pointer-events:none; }
+</style>
+</head>
+<body>
+
+<div id="popup" role="dialog" aria-labelledby="question">
+  <pre id="cat" aria-hidden="true"> /\_/\
+( o.o )
+ > ^ <</pre>
+  <h1 id="question" aria-live="polite">Wanna go forward?</h1>
+  <button id="yes">Yes</button>
+  <button id="no">No</button>
+</div>
+
+<canvas id="screen" aria-label="Eyes drawn with text characters"></canvas>
+<video id="video" src="her_eyes.mp4" muted loop playsinline preload="auto"></video>
+<audio id="song" src="song.mp3" loop preload="auto"></audio>
+
+<script>
+const COLS = 110, INTRO = 5, RAMP = " .:-=+*#%@";
+const CW = 7, CH = 13;
+const $ = id => document.getElementById(id);
+const video = $("video"), song = $("song"), screenEl = $("screen");
+const ctx = screenEl.getContext("2d");
+
+// draw each character once, then copy it (fast on phones)
+const atlas = document.createElement("canvas");
+atlas.width = RAMP.length * CW; atlas.height = CH;
+const a = atlas.getContext("2d");
+a.font = "11px Menlo, Consolas, monospace";
+a.textBaseline = "top"; a.fillStyle = "#f0dccd";
+[...RAMP].forEach((c, i) => a.fillText(c, i * CW, 1));
+
+const probe = document.createElement("canvas").getContext("2d", { willReadFrequently:true });
+const small = document.createElement("canvas").getContext("2d", { willReadFrequently:true });
+const appear = Array.from({ length:COLS * 300 }, Math.random);
+const hist = new Array(256).fill(0);
+let box = null, average = 0, start = 0, last = 0;
+
+// grow a crop box around everything that is not black
+function updateBox() {
+  const w = 160, h = Math.round(w * video.videoHeight / video.videoWidth);
+  if (probe.canvas.width !== w || probe.canvas.height !== h) {
+    probe.canvas.width = w; probe.canvas.height = h;
+  }
+  probe.drawImage(video, 0, 0, w, h);
+  const d = probe.getImageData(0, 0, w, h).data;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4;
+    if (d[i] * .3 + d[i+1] * .59 + d[i+2] * .11 > 12) {
+      if (!box) box = { x0:x/w, x1:(x+1)/w, y0:y/h, y1:(y+1)/h };
+      box.x0 = Math.min(box.x0, x/w); box.x1 = Math.max(box.x1, (x+1)/w);
+      box.y0 = Math.min(box.y0, y/h); box.y1 = Math.max(box.y1, (y+1)/h);
+    }
+  }
+}
+
+function percentile(p) {
+  const target = hist.reduce((s, v) => s + v, 0) * p;
+  let sum = 0;
+  for (let i = 0; i < 256; i++) { sum += hist[i]; if (sum >= target) return i; }
+  return 255;
+}
+
+function draw(now) {
+  requestAnimationFrame(draw);
+  if (now - last < 33 || video.readyState < 2) return;
+  last = now;
+  updateBox();
+  if (!box) return;
+
+  const sx = box.x0 * video.videoWidth, sw = (box.x1 - box.x0) * video.videoWidth;
+  const sy = box.y0 * video.videoHeight, sh = (box.y1 - box.y0) * video.videoHeight;
+  const rows = Math.max(1, Math.min(300, Math.round(COLS * sh / sw * 0.5)));
+  if (small.canvas.height !== rows || small.canvas.width !== COLS) {
+    small.canvas.width = COLS; small.canvas.height = rows;
+    screenEl.width = COLS * CW; screenEl.height = rows * CH;
+  }
+  small.drawImage(video, sx, sy, sw, sh, 0, 0, COLS, rows);
+  const d = small.getImageData(0, 0, COLS, rows).data;
+  const gray = new Uint8Array(COLS * rows);
+  let total = 0;
+  for (let i = 0; i < gray.length; i++) {
+    gray[i] = d[i*4] * .3 + d[i*4+1] * .59 + d[i*4+2] * .11;
+    total += gray[i];
+  }
+  const mean = total / gray.length;
+  if (average && mean < average * 0.4) return;   // hold last picture on black flashes
+  average = average ? average * .95 + mean * .05 : mean;
+  gray.forEach(v => hist[v]++);
+  const lo = percentile(.02), range = Math.max(percentile(.98) - lo, 1);
+
+  const reveal = (now - start) / 1000 / INTRO;
+  ctx.fillStyle = "#050514";
+  ctx.fillRect(0, 0, screenEl.width, screenEl.height);
+  for (let i = 0; i < gray.length; i++) {
+    const v = Math.min(1, Math.max(0, (gray[i] - lo) / range));
+    const k = Math.floor(v * (RAMP.length - 1));
+    if (k && appear[i] <= reveal)
+      ctx.drawImage(atlas, k * CW, 0, CW, CH,
+        (i % COLS) * CW, Math.floor(i / COLS) * CH, CW, CH);
+  }
+}
+
+$("yes").onclick = () => {
+  // both must start directly from the tap, or phones block them
+  video.play().catch(() => {
+    screenEl.style.display = "none";
+    $("popup").style.display = "";
+    $("question").textContent = "The video could not load. Refresh and try again.";
+  });
+  song.volume = 0.8;
+  song.play().catch(err => console.log("Song blocked:", err));
+  $("popup").style.display = "none";
+  screenEl.style.display = "block";
+  start = performance.now();
+  requestAnimationFrame(draw);
+};
+
+$("no").onclick = () => {
+  $("cat").textContent = " /\\_/\\\n( ;.; )\n > ^ <";
+  $("question").textContent = "Aww… are you sure? Tap Yes when you’re ready.";
+  $("no").hidden = true;
+};
+</script>
+</body>
+</html>
